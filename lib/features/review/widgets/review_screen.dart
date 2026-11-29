@@ -9,8 +9,9 @@ import '../../../shared/widgets/app_bar_leading.dart';
 import '../../../shared/widgets/error_display.dart';
 import '../../../shared/widgets/loading_indicator.dart';
 import '../../../shared/widgets/option_card.dart';
-import '../../picwords/widgets/picwords_entry_card.dart';
-import '../../picwords/widgets/picwords_screen.dart';
+import '../../webplugins/models/web_plugin.dart';
+import '../../webplugins/widgets/plugin_entry_card.dart';
+import '../../webplugins/widgets/plugin_web_screen.dart';
 import '../../reader/providers/sentence_tts_provider.dart';
 import '../../settings/providers/settings_provider.dart';
 import '../../../shared/utils/tts_speak_text.dart';
@@ -55,14 +56,16 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
     ref.read(reviewProvider.notifier).startSession();
   }
 
-  /// 打开 Web 端插件「看图背单词」。
+  /// 打开一个 Web 端插件（看图背单词 / 词彩小镇）。
   ///
   /// 页面自己用 `/tts/<lang>/<text>` 的 `<audio>` 发音；App 的句朗读也在
   /// 同一个输入上，两个播放器同时响是最难解释的 bug，所以先停掉这边。
-  void _openPicWords() {
+  void _openPlugin(WebPlugin plugin) {
     unawaited(ref.read(sentenceTTSProvider.notifier).stop());
     Navigator.of(context).push(
-      MaterialPageRoute<void>(builder: (_) => const PicWordsScreen()),
+      MaterialPageRoute<void>(
+        builder: (_) => PluginWebScreen(plugin: plugin),
+      ),
     );
   }
 
@@ -114,7 +117,7 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
       body: switch (state.phase) {
         ReviewPhase.idle => _IdleBody(
           onStart: _startSession,
-          onOpenPicWords: _openPicWords,
+          onOpenPlugin: _openPlugin,
         ),
         ReviewPhase.loading => const LoadingIndicator(
           message: 'Loading your cards ...',
@@ -138,14 +141,14 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
 
 /// 复习落地页：选哪一套复习。
 ///
-/// 两张卡而不是一个「Start Review」：传统 FSRS 卡和 Web 插件「看图背单词」
-/// 是两条不同的动线（后者整页是 WebView），把选择放在落地页上，比每次点
-/// 底栏都弹一个 sheet 更省墨水屏刷新。
+/// 一张原生卡 + 若干 Web 插件卡，而不是一个「Start Review」：传统 FSRS 卡和
+/// Web 插件（看图背单词、词彩小镇）是几条不同的动线（后者整页是 WebView），
+/// 把选择放在落地页上，比每次点底栏都弹一个 sheet 更省墨水屏刷新。
 class _IdleBody extends StatelessWidget {
   final VoidCallback onStart;
-  final VoidCallback onOpenPicWords;
+  final ValueChanged<WebPlugin> onOpenPlugin;
 
-  const _IdleBody({required this.onStart, required this.onOpenPicWords});
+  const _IdleBody({required this.onStart, required this.onOpenPlugin});
 
   @override
   Widget build(BuildContext context) {
@@ -180,8 +183,22 @@ class _IdleBody extends StatelessWidget {
                     trailing: const Icon(Icons.play_arrow),
                     onTap: onStart,
                   ),
-                  const SizedBox(height: 12),
-                  PicWordsEntryCard(onOpen: onOpenPicWords),
+                  // 服务器没装的插件卡自己会消失（探测到 404）；用 spacing 而不是
+                  // 逐张塞 SizedBox，卡藏掉时不会留下一条空白。
+                  Padding(
+                    padding: const EdgeInsets.only(top: 12),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      spacing: 12,
+                      children: [
+                        for (final plugin in webPlugins)
+                          PluginEntryCard(
+                            plugin: plugin,
+                            onOpen: () => onOpenPlugin(plugin),
+                          ),
+                      ],
+                    ),
+                  ),
                 ],
               ),
             ),

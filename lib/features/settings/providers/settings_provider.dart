@@ -228,12 +228,15 @@ class SettingsNotifier extends Notifier<Settings> {
 
     // 启动即应用方向锁：设置是在 build() 的异步加载里到位的，
     // 不在这里调一次的话，首帧到加载完成之间一直跟随系统。
-    _applyOrientationLock(state.orientationLock);
+    applyOrientationLock(state.orientationLock);
   }
 
   /// 把方向锁应用到系统。portrait/portraitDown 都放行，避免人脸朝下的
   /// 场景（躺床阅读）直接黑屏不转。
-  static void _applyOrientationLock(OrientationLock lock) {
+  ///
+  /// 公开给「临时放开方向」的页面用（Web 插件整页要能横屏）：进入时切
+  /// [OrientationLock.system]，离开时按用户设置恢复。
+  static void applyOrientationLock(OrientationLock lock) {
     switch (lock) {
       case OrientationLock.system:
         unawaited(
@@ -512,7 +515,7 @@ class SettingsNotifier extends Notifier<Settings> {
 
   Future<void> updateOrientationLock(OrientationLock lock) async {
     state = state.copyWith(orientationLock: lock);
-    _applyOrientationLock(lock);
+    applyOrientationLock(lock);
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_keyOrientationLock, lock.name);
   }
@@ -683,7 +686,7 @@ class SettingsNotifier extends Notifier<Settings> {
     await ref.read(bookProgressServiceProvider).clearAll();
 
     state = Settings.defaultSettings();
-    _applyOrientationLock(state.orientationLock);
+    applyOrientationLock(state.orientationLock);
   }
 }
 

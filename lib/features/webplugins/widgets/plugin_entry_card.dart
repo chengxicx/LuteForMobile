@@ -6,10 +6,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../shared/theme/eink_scope.dart';
 import '../../../shared/widgets/option_card.dart';
 import '../../settings/providers/settings_provider.dart';
-import '../models/picwords_state.dart';
-import '../providers/picwords_provider.dart';
+import '../models/plugin_probe_state.dart';
+import '../models/web_plugin.dart';
+import '../providers/plugin_probe_provider.dart';
 
-/// Review 落地页上的第二个入口：Web 端插件 lute-picwords（看图背单词）。
+/// Review 落地页上的一个 Web 插件入口（看图背单词 / 词彩小镇 …）。
 ///
 /// 三态：
 ///  * 服务器**确实**没装插件（404）→ 整卡不显示（确定的「没有」，露出一个
@@ -17,16 +18,21 @@ import '../providers/picwords_provider.dart';
 ///  * 探测中 / 问不到（断网、会话过期、5xx）→ 禁用卡 + 原因 + Retry，
 ///    因为这些都能自愈，藏掉会让人以为功能消失了；
 ///  * 可用 → 可点，交给 [onOpen]。
-class PicWordsEntryCard extends ConsumerStatefulWidget {
+class PluginEntryCard extends ConsumerStatefulWidget {
+  final WebPlugin plugin;
   final VoidCallback onOpen;
 
-  const PicWordsEntryCard({super.key, required this.onOpen});
+  const PluginEntryCard({
+    super.key,
+    required this.plugin,
+    required this.onOpen,
+  });
 
   @override
-  ConsumerState<PicWordsEntryCard> createState() => _PicWordsEntryCardState();
+  ConsumerState<PluginEntryCard> createState() => _PluginEntryCardState();
 }
 
-class _PicWordsEntryCardState extends ConsumerState<PicWordsEntryCard> {
+class _PluginEntryCardState extends ConsumerState<PluginEntryCard> {
   @override
   void initState() {
     super.initState();
@@ -36,8 +42,11 @@ class _PicWordsEntryCardState extends ConsumerState<PicWordsEntryCard> {
       if (!mounted) return;
       unawaited(
         ref
-            .read(picWordsProvider.notifier)
-            .ensureProbed(serverUrl: ref.read(settingsProvider).serverUrl),
+            .read(pluginProbeProvider.notifier)
+            .ensureProbed(
+              plugin: widget.plugin,
+              serverUrl: ref.read(settingsProvider).serverUrl,
+            ),
       );
     });
   }
@@ -45,14 +54,17 @@ class _PicWordsEntryCardState extends ConsumerState<PicWordsEntryCard> {
   void _retry() {
     unawaited(
       ref
-          .read(picWordsProvider.notifier)
-          .probe(serverUrl: ref.read(settingsProvider).serverUrl),
+          .read(pluginProbeProvider.notifier)
+          .probe(
+            plugin: widget.plugin,
+            serverUrl: ref.read(settingsProvider).serverUrl,
+          ),
     );
   }
 
   @override
   Widget build(BuildContext context) {
-    final state = ref.watch(picWordsProvider);
+    final state = pluginProbeOf(ref.watch(pluginProbeProvider), widget.plugin);
     if (state.isNotInstalled) return const SizedBox.shrink();
 
     final eInk = context.eInk;
@@ -60,12 +72,12 @@ class _PicWordsEntryCardState extends ConsumerState<PicWordsEntryCard> {
     final available = state.isAvailable;
 
     return OptionCard(
-      icon: Icons.photo_library_outlined,
-      title: 'Picture Words',
+      icon: widget.plugin.icon,
+      title: widget.plugin.title,
       subtitle: switch (state.availability) {
-        PicWordsAvailability.available => 'Learn words from pictures · 看图背单词',
-        PicWordsAvailability.unknown ||
-        PicWordsAvailability.checking => 'Checking the server \u2026',
+        PluginAvailability.available => widget.plugin.availableSubtitle,
+        PluginAvailability.unknown ||
+        PluginAvailability.checking => 'Checking the server \u2026',
         _ => state.message ?? 'Could not check the server.',
       },
       trailing: checking
