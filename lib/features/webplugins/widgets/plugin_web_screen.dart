@@ -117,6 +117,12 @@ class _PluginWebScreenState extends ConsumerState<PluginWebScreen>
     final eInk = context.eInk;
     final surface = context.appColorScheme.background.surface;
     final script = _injectionScript(context, eInk: eInk);
+    final size = MediaQuery.sizeOf(context);
+
+    // 横屏时整条 AppBar（+状态栏）能吃掉可视高度的 ~1/4（横屏 WebView 只剩
+    // 250dp 上下），插件的摇杆/动作键/卡片全被挤。横屏改成无标题栏，只留左
+    // 边缘一个半透明返回标签；竖屏维持原样。
+    final isLandscape = size.width > size.height;
 
     return PopScope(
       // 自己接管返回：先把页内发音停掉再 pop，否则退出后声音还在放。
@@ -126,17 +132,25 @@ class _PluginWebScreenState extends ConsumerState<PluginWebScreen>
         unawaited(_leave());
       },
       child: Scaffold(
-        appBar: AppBar(
-          leading: IconButton(
-            icon: const Icon(Icons.arrow_back),
-            tooltip: 'Back to Review',
-            onPressed: () => unawaited(_leave()),
-          ),
-          title: Text(_plugin.title),
-          // 不放刷新按钮：reload 会丢掉插件内存里的这一轮 session（剩余卡片
-          // 直接消失，虽然答过的已经逐题写回服务端），而加载失败已经有 Retry。
-        ),
-        body: Stack(
+        appBar: isLandscape
+            ? null
+            : AppBar(
+                leading: IconButton(
+                  icon: const Icon(Icons.arrow_back),
+                  tooltip: 'Back to Review',
+                  onPressed: () => unawaited(_leave()),
+                ),
+                title: Text(_plugin.title),
+                // 不放刷新按钮：reload 会丢掉插件内存里的这一轮 session（剩余
+                // 卡片直接消失，虽然答过的已经逐题写回服务端），而加载失败
+                // 已经有 Retry。
+              ),
+        body: SafeArea(
+          // 横屏没有 AppBar，body 会顶到状态栏底下；竖屏时 AppBar 已经让开，
+          // 再加 SafeArea 会多出一条空白。
+          top: isLandscape,
+          bottom: false,
+          child: Stack(
           children: [
             Positioned.fill(child: ColoredBox(color: surface)),
             if (_serverUrl.isNotEmpty)
@@ -189,7 +203,18 @@ class _PluginWebScreenState extends ConsumerState<PluginWebScreen>
                   ),
                 ),
               ),
+            // 横屏没有 AppBar，退出入口改成左边缘的窄标签：贴边、半透明，
+            // 不占摇杆（左下）/HUD（左上）/动作键（右下）任何一块操作区。
+            if (isLandscape)
+              Align(
+                alignment: Alignment.centerLeft,
+                child: _LandscapeBackTab(
+                  surface: surface,
+                  onTap: () => unawaited(_leave()),
+                ),
+              ),
           ],
+          ),
         ),
       ),
     );
@@ -502,3 +527,40 @@ JSON.stringify({
 
 /// `WebUri` 不是 `Uri` 的子类型，路径/host 判断统一转成 `Uri` 再做。
 Uri _asUri(WebUri uri) => Uri.parse(uri.toString());
+
+// -----------------------------------------------------------------------------
+// 横屏返回标签
+// -----------------------------------------------------------------------------
+
+/// 横屏没有 AppBar 时的退出入口：贴着左边缘的一条窄标签。
+///
+/// 为什么不做成悬浮按钮：横屏的游戏操作区四角都被占满了（左上 HUD、右上
+/// 菜单/地图、左下摇杆、右下动作键），浮在中间又会挡视线。贴边竖条只吃
+/// 30×52，且与 WebView 内部的任何控件都不重叠。
+class _LandscapeBackTab extends StatelessWidget {
+  final Color surface;
+  final VoidCallback onTap;
+
+  const _LandscapeBackTab({required this.surface, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: surface.withValues(alpha: 0.5),
+      borderRadius: const BorderRadius.horizontal(right: Radius.circular(8)),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: SizedBox(
+          width: 30,
+          height: 52,
+          child: Icon(
+            Icons.chevron_left,
+            size: 20,
+            color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.85),
+          ),
+        ),
+      ),
+    );
+  }
+}
