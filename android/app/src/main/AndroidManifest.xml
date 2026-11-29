@@ -6,6 +6,13 @@
          recording step.  Asked at runtime right before the first take. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO"/>
 
+    <!-- WebView 里的网页录音（插件的 getUserMedia）。Chromium 的录音栈要求
+         MODIFY_AUDIO_SETTINGS 与 RECORD_AUDIO **同时**声明，否则
+         cr_media 直接判"No audio device will be available for recording"，
+         getUserMedia 抛 NotReadableError —— 表现为 App 里点「读音考察」没反应。
+         普通权限，装机即授予，无运行时弹窗。 -->
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
+
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32"/>
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"

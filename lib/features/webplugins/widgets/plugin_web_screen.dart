@@ -258,6 +258,7 @@ class _PluginWebScreenState extends ConsumerState<PluginWebScreen>
         } catch (_) {
           // 页面正在导航；下次 loadStop 会补上。
         }
+        unawaited(_logPageCapabilities(controller));
         DictionaryService.forceRepaint(controller);
       },
       onReceivedError: (controller, request, error) {
@@ -282,7 +283,40 @@ class _PluginWebScreenState extends ConsumerState<PluginWebScreen>
       onReceivedHttpAuthRequest: _onHttpAuthRequest,
       onPermissionRequest: _onPermissionRequest,
       shouldOverrideUrlLoading: _shouldOverrideUrlLoading,
+      onConsoleMessage: (controller, message) {
+        // 插件页的错误只发生在 JS 里，release 包没 devtools；不转进 logcat
+        // 就只能"页面没反应"地瞎猜（录音这类 API 的拒绝原因全在控制台）。
+        debugPrint(
+          '[plugin:${_plugin.id}] console.${message.messageLevel} '
+          '${message.message}',
+        );
+      },
     );
+  }
+
+  /// 把页面的「录音能力」打到 logcat。
+  ///
+  /// 页内 `getUserMedia` 有一票否决条件（安全上下文 / MediaRecorder），而这三样
+  /// 在 App 里都与浏览器不同 —— 例如服务器地址写成 `http://` 时
+  /// `isSecureContext` 直接是 false，页面会一直报"无法录音"。诊断一次，就不用
+  /// 靠猜。
+  Future<void> _logPageCapabilities(InAppWebViewController controller) async {
+    try {
+      final raw = await controller.evaluateJavascript(
+        source: '''
+JSON.stringify({
+  href: location.href,
+  protocol: location.protocol,
+  secure: window.isSecureContext,
+  mediaDevices: !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia),
+  mediaRecorder: typeof MediaRecorder,
+  recorderScript: typeof window.LuteRecorder
+})''',
+      );
+      debugPrint('[plugin:${_plugin.id}] caps=$raw');
+    } catch (_) {
+      // 页面正在导航；下一次 loadStop 会补上。
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -383,6 +417,11 @@ class _PluginWebScreenState extends ConsumerState<PluginWebScreen>
     }
     final status = await Permission.microphone.request();
     final granted = status.isGranted || status.isLimited;
+    debugPrint(
+      '[plugin:${_plugin.id}] permissionRequest mic '
+      'resources=${request.resources.map((r) => r.toString()).toList()} '
+      'status=$status granted=$granted',
+    );
     return PermissionResponse(
       resources: mic,
       action: granted
