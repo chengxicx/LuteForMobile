@@ -57,7 +57,11 @@ final AppThemeColorScheme darkThemePreset = AppThemeColorScheme(
     dividerColor: Color(0xFF49454F),
   ),
   audio: const AudioColors(
-    background: Color(0xFF6750A4),
+    // 播放条底 —— 2026-12-01 起从品牌紫 #6750A4 改成中性深板 #26232A。
+    // 播放条现在靠"顶部微亮渐变 + 1px 棱边 + 极淡描边"做材质
+    // （player_palette.dart 里由这个底色派生），紫卡配那套棱边会脏；
+    // 中性深板在深色框架(#48484A)与浅色框架(#FFFBFE)上都立得住。
+    background: Color(0xFF26232A),
     icon: Color(0xFFFFFFFF),
     bookmark: Color(0xFFFFA000),
     error: Color(0xFFD32F2F),
@@ -132,7 +136,9 @@ final AppThemeColorScheme lightThemePreset = AppThemeColorScheme(
     dividerColor: Color(0xFFCAC4D0),
   ),
   audio: const AudioColors(
-    background: Color(0xFF6750A4),
+    // 与深色预设同一块深板：浅色框架(#FFFBFE)上黑条对比最清楚，
+    // 而且明暗两模式共用一套材质，只维护一个决定。
+    background: Color(0xFF26232A),
     icon: Color(0xFFFFFFFF),
     bookmark: Color(0xFFFFA000),
     error: Color(0xFFD32F2F),
@@ -214,7 +220,10 @@ final AppThemeColorScheme blackAndWhiteThemePreset = AppThemeColorScheme(
   audio: const AudioColors(
     background: Color(0xFF000000),
     icon: Color(0xFFFFFFFF),
-    bookmark: Color(0xFF333333),
+    // 原为 #333333：压在纯黑卡面上几乎不可见（已播段是白轨，深刻度在那里
+    // 也偏弱）。中灰是同一支颜色里唯一两头都读得出来的取值 ——
+    // 黑卡上 6.3:1、白轨上 2.9:1（2px 细刻度够用）。
+    bookmark: Color(0xFF999999),
     error: Color(0xFF000000),
     errorBackground: Color(0x11000000),
   ),

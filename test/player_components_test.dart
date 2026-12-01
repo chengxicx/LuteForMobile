@@ -6,6 +6,7 @@ import 'package:song_mobile/features/reader/widgets/player/player_timeline.dart'
 import 'package:song_mobile/shared/theme/eink_scope.dart';
 import 'package:song_mobile/shared/theme/player_palette.dart';
 import 'package:song_mobile/shared/theme/theme_extensions.dart';
+import 'package:song_mobile/shared/theme/theme_presets.dart';
 
 // 组件级冒烟测试:裸 MaterialApp 即可,主题缺省时 context.m3Primary /
 // context.audioPlayerIcon 会落到 darkThemePreset 兜底。
@@ -329,6 +330,8 @@ void main() {
 
     expect(p.cardBorderWidth, 2, reason: '1px 描边在灰阶上会淡成浅灰');
     expect(p.cardShadow, isNull, reason: '阴影在墨水屏上只会变脏');
+    expect(p.cardGradient, isNull, reason: '灰阶下渐变会分成脏色带');
+    expect(p.cardRadius, 16, reason: '圆角加大是彩色材质的语言，墨水屏不跟');
     expect(p.playSurface, p.icon, reason: '播放键是实心黑圆');
     expect(p.playInk, p.card, reason: '键面图标反色');
     expect(p.activeFill, isNotNull, reason: '激活态用实心块表达，不靠颜色');
@@ -336,15 +339,38 @@ void main() {
     expect(p.trackHeight, greaterThan(4));
   });
 
-  testWidgets('彩色主题的播放条配色与改造前一致', (tester) async {
+  testWidgets('彩色主题播放条是「实色材质」：渐变 + 棱边，无实心激活块', (tester) async {
     PlayerPalette? palette;
     await _capture(tester, eInk: false, read: (c) => palette = c.playerPalette);
     final p = palette!;
 
-    expect(p.cardBorderWidth, 0);
+    expect(p.cardGradient, isNotNull, reason: '材质卡必须有"受光"渐变');
+    expect(p.cardRim, isNotNull, reason: '没有 1px 棱边，渐变就只是脏色块');
+    expect(p.cardRing, isNotNull, reason: '极淡描边负责把卡片从背景里切出来');
+    expect(p.cardRadius, greaterThanOrEqualTo(20), reason: '小圆角撑不起一块板');
+    expect(p.cardBorderWidth, 0, reason: '彩色模式不画 eInk 那种整圈实色描边');
     expect(p.cardShadow, isNotNull);
     expect(p.activeFill, isNull, reason: '彩色主题只用颜色区分激活态');
     expect(p.playSurface, isNot(p.playInk), reason: '播放键仍是同色浅底 + 同色图标');
+  });
+
+  testWidgets('材质卡的两个渐变 stop 都不透明，且自上而下变暗', (tester) async {
+    // 这条守的是"做不出真毛玻璃"之后的底线：底色一旦带 alpha，WebView
+    // 正文会原样透过卡片浮上来（platform view 不受 BackdropFilter 影响，
+    // 真机实测 σ=0 与 σ=40 的像素差为 0.00）。
+    PlayerPalette? palette;
+    await _capture(tester, eInk: false, read: (c) => palette = c.playerPalette);
+    final stops = palette!.cardGradient!;
+
+    expect(stops.length, 2);
+    for (final stop in stops) {
+      expect(stop.a, 1.0, reason: '渐变 stop 必须不透明，否则正文会透上来');
+    }
+    expect(
+      stops.first.computeLuminance(),
+      greaterThan(stops.last.computeLuminance()),
+      reason: '顶部要比底部亮，否则不是"受光"而是脏污',
+    );
   });
 
   testWidgets('书签刻度在两种底色上都与底色异色（墨水屏靠反色）', (tester) async {
@@ -409,5 +435,30 @@ void main() {
       pageText = c.appColorScheme.text.primary;
     });
     expect(icon, pageText, reason: 'YouTube 条 / 漫画顶条直接画在页面上');
+  });
+
+  // 黑白预设的播放条是纯黑卡。书签刻度原来是 #333333 —— 压在黑卡上
+  // 与未播轨（#999 30% 叠黑 ≈ #2E2E2E）几乎同色，等于没有刻度。
+  test('黑白预设的书签刻度在纯黑卡上读得出来', () {
+    double contrast(Color a, Color b) {
+      final la = a.computeLuminance();
+      final lb = b.computeLuminance();
+      final hi = la > lb ? la : lb;
+      final lo = la > lb ? lb : la;
+      return (hi + 0.05) / (lo + 0.05);
+    }
+
+    final preset = blackAndWhiteThemePreset;
+    expect(
+      contrast(preset.audio.bookmark, preset.audio.background),
+      greaterThan(3.0),
+      reason: '黑卡上的刻度至少要 3:1（2px 细线，低于这个就是"看不见"）',
+    );
+    // 已播段是白轨（彩色分支的 trackActive 取 audio.icon），刻度不能也发白。
+    expect(
+      contrast(preset.audio.bookmark, preset.audio.icon),
+      greaterThan(2.0),
+      reason: '刻度落在白轨上也得看得见',
+    );
   });
 }

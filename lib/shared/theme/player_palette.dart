@@ -23,8 +23,12 @@ import 'theme_extensions.dart';
 ///    "有没有块"比"什么颜色"可靠，而且换成白卡面后琥珀会彻底消失。
 /// 5. 进度条两端对比不足 → 已播纯黑、未播实灰、轨道加粗、滑块加大。
 ///
-/// 彩色主题那一支刻意与改造前逐值等价（只是把原先散在各 widget 里的 alpha
-/// 计算收拢到这里），所以手机上的观感不变。
+/// 彩色主题那一支 2026-12-01 改成了「实色材质」：底色取自
+/// `audio.background`，再派生"顶部微亮渐变 + 1px 棱边 + 1px 极淡描边"
+/// 三件表面，圆角 16 → 20。改的原因不是好看，是网易那种毛玻璃做不出来 ——
+/// 正文在 InAppWebView 里，BackdropFilter 对 platform view 的像素差实测
+/// 为 0.00，透明度只会让正文透上来。见 test/player_components_test.dart
+/// 里对"渐变两个 stop 必须不透明"的断言。
 class PlayerPalette {
   /// 是否处于墨水屏模式。仅用于那些"墨水屏下干脆不画"的装饰性元素。
   final bool eInk;
@@ -38,6 +42,27 @@ class PlayerPalette {
 
   /// 卡片投影。墨水屏为 null —— 灰阶下阴影只会变脏。
   final List<BoxShadow>? cardShadow;
+
+  /// 卡面渐变（自上而下两个 stop）。
+  ///
+  /// 非空 = 走「材质卡」：底色不再是单一色块，而是"顶部受光、底部沉下去"
+  /// 的一层渐变；同时 [cardRim] / [cardRing] 补上棱边与厚度。null = 纯色
+  /// [card]，墨水屏走这一支。
+  final List<Color>? cardGradient;
+
+  /// 顶边 1px 内高光（棱边）。null 表示不画。
+  ///
+  /// 这是"一块硬质板"最关键的 1px：没有它，渐变就只是脏污的色块过渡。
+  final Color? cardRim;
+
+  /// 四周 1px 极淡描边（厚度）。null 表示不画。
+  ///
+  /// 描边把卡片从背景里"切"出来，比加大投影更省、更干净 ——
+  /// 浅色背景上尤其明显。
+  final Color? cardRing;
+
+  /// 卡片圆角。材质卡比纯色卡大一档（小圆角撑不起"一块板"的厚度感）。
+  final double cardRadius;
 
   /// 主图标 / 主文字色。
   final Color icon;
@@ -106,6 +131,10 @@ class PlayerPalette {
     required this.cardBorder,
     required this.cardBorderWidth,
     required this.cardShadow,
+    this.cardGradient,
+    this.cardRim,
+    this.cardRing,
+    required this.cardRadius,
     required this.icon,
     required this.muted,
     required this.disabled,
@@ -146,6 +175,11 @@ class PlayerPalette {
         cardBorder: ink,
         cardBorderWidth: 2,
         cardShadow: null,
+        // 灰阶下渐变只会分成脏色带，棱边/描边也不是这套语言 —— 保持纯色。
+        cardGradient: null,
+        cardRim: null,
+        cardRing: null,
+        cardRadius: 16,
         icon: ink,
         muted: ink,
         // 实心中灰（墨与纸的插值）：灰阶下「半亮的键」是经典禁用语言，
@@ -180,18 +214,47 @@ class PlayerPalette {
     final icon = colors.audio.icon;
     final bookmark = colors.audio.bookmark;
     final outline = colors.border.outline;
+
+    // 卡面材质（路线 1：实色材质）。
+    //
+    // 底色不再是"品牌紫"死值，而是 [colors.audio.background] 本身 —— 深色
+    // 与浅色预设都已改成 #26232A，自建主题仍可在主题编辑器里改这一档。
+    // 渐变、棱边、描边全部由它派生：换一个底色，整套材质跟着换，不会出现
+    // "紫卡配灰棱边"这种拼接感。
+    //
+    // 为什么是渐变而不是毛玻璃：正文在 InAppWebView 里，真机实测
+    // BackdropFilter 对它 σ=0 与 σ=40 的像素差是 0.00（同位置换 Flutter
+    // 自绘内容是 59.24）。半透明只会让正文透上来糊在卡面上，所以"受光"
+    // 只能画死在卡面自己身上。
+    final cardBase = colors.audio.background;
+    final onCard = cardBase.computeLuminance() < 0.5
+        ? Colors.white
+        : Colors.black;
+    // 顶部提 3.5%、底部压 18%：差值够看出"受光"，又不至于变成明显的
+    // 双色条。深卡上是 #2A2730 → #1F1D22，与 mockup 逐值同向。
+    final cardTop = Color.lerp(cardBase, Colors.white, 0.035)!;
+    final cardBottom = Color.lerp(cardBase, Colors.black, 0.18)!;
+
     return PlayerPalette(
       eInk: false,
-      card: colors.audio.background,
+      card: cardBase,
       cardBorder: outline,
       cardBorderWidth: 0,
       cardShadow: [
         BoxShadow(
-          color: outline.withValues(alpha: 0.25),
-          blurRadius: 8,
+          // 深卡要更实的投影才"落"得住；浅卡用 40% 就脏了。
+          color: Colors.black.withValues(
+            alpha: onCard == Colors.white ? 0.40 : 0.12,
+          ),
+          blurRadius: 10,
           offset: const Offset(0, 2),
         ),
       ],
+      cardGradient: [cardTop, cardBottom],
+      // 棱边 13% / 描边 7%：都在 [onCard] 上取，深卡用白、浅卡用墨。
+      cardRim: onCard.withValues(alpha: 0.13),
+      cardRing: onCard.withValues(alpha: 0.07),
+      cardRadius: 20,
       icon: icon,
       muted: icon.withValues(alpha: 0.85),
       // 45%：明显暗于可用的 100% 白，又不至于在彩底上彻底看不见。
@@ -203,7 +266,9 @@ class PlayerPalette {
       playButtonSize: 48,
       playIconSize: 28,
       trackActive: icon,
-      trackInactive: outline.withValues(alpha: 0.3),
+      // 未播轨从"主题 outline 30%"改成"卡面墨色 22%"：换成深卡后
+      // outline(#938F99) 30% 压在 #26232A 上只差约 1.6:1，轨道几乎看不出。
+      trackInactive: onCard.withValues(alpha: 0.22),
       thumb: icon,
       overlay: icon.withValues(alpha: 0.12),
       trackHeight: 4,
@@ -211,7 +276,7 @@ class PlayerPalette {
       overlayRadius: 14,
       bookmark: bookmark,
       bookmarkOnActive: bookmark,
-      groupFill: outline.withValues(alpha: 0.08),
+      groupFill: onCard.withValues(alpha: 0.08),
       errorBackground: colors.audio.errorBackground,
       errorInk: colors.audio.error,
       iconSize: 22,
