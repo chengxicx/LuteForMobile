@@ -103,6 +103,22 @@ class ReaderNotifier extends Notifier<ReaderState> {
   // and don't overlap (prevents duplicate fetches for shared terms)
   Future<void>? _prefetchQueue;
 
+  /// 页面正文的预取队列，与 [_prefetchQueue] **分开**。
+  ///
+  /// 两者共用一个串行队列时，一页的几十个词条 tooltip（4 并发、逐个请求）
+  /// 会把队列占住数秒；下一次翻页的 [preloadNextPage] 排在它们后面，往往到
+  /// 用户翻页那一刻还没轮到，于是每一页都只能等网络 —— 这就是「好像没有
+  /// 预取」的由来。正文预取因此独立成队，永远不排在 tooltip 后面。
+  Future<void>? _pagePrefetchQueue;
+
+  /// 翻页后那次「服务端状态校正」的等待计时器。
+  ///
+  /// 见 [_scheduleStatusRefresh]：读者停下来才校正，连翻时跳过。
+  Timer? _statusRefreshTimer;
+
+  /// 停留多久才算「停下来了」。
+  static const Duration _statusRefreshDelay = Duration(milliseconds: 1200);
+
   /// Parsed term tooltips, keyed by word id.
   ///
   /// The first layer to answer a tap so it is instant; the on-disk tooltip
@@ -149,9 +165,57 @@ class ReaderNotifier extends Notifier<ReaderState> {
     return future;
   }
 
+  /// Adds a page-HTML prefetch task to its own sequential queue.
+  ///
+  /// Kept separate from [_enqueuePrefetch] so a page turn's warm-up never
+  /// queues behind the previous page's tooltip fetches -- see
+  /// [_pagePrefetchQueue].
+  Future<void> _enqueuePagePrefetch(Future<void> Function() task) async {
+    ApiLogger.logRequest(
+      '_enqueuePagePrefetch',
+      details: 'queueActive=${_pagePrefetchQueue != null}',
+    );
+    final future =
+        _pagePrefetchQueue?.then((_) => task()).catchError((_) => task()) ??
+        task();
+    _pagePrefetchQueue = future;
+    return future;
+  }
+
+  /// 翻页之后的「服务端状态校正」，等读者停下来再做。
+  ///
+  /// 原先每翻一页就立刻发一次 refresh_page 并点亮 isBackgroundRefreshing：
+  /// 正文其实已经从缓存出来了，但左上角那圈 spinner 跟着一直转，弱网下要转
+  /// 一两秒 —— 看起来就是「每翻一页都在加载」。校正本身只是把别处改过的
+  /// 词条状态同步过来（[silent]），晚一点没有任何影响；连翻时旧计时器会被
+  /// 新的一页顶掉，只在停下来的那一页补做一次。
+  void _scheduleStatusRefresh(
+    int bookId,
+    int pageNum,
+    String requestKey,
+    int gen,
+  ) {
+    _statusRefreshTimer?.cancel();
+    _statusRefreshTimer = Timer(_statusRefreshDelay, () {
+      // 读者已经翻走 / 换了书：这一页的校正没有意义了。
+      if (requestKey != _currentRequestKey || gen != _loadGeneration) return;
+      _enqueuePrefetch(
+        () => _backgroundRefreshStatuses(
+          bookId,
+          pageNum,
+          requestKey,
+          gen,
+          silent: true,
+        ),
+      );
+    });
+  }
+
   ReaderRepository get _repository => ref.read(readerRepositoryProvider);
 
   void clearPageData() {
+    // 换书 / 退出阅读：还没到点的状态校正直接作废。
+    _statusRefreshTimer?.cancel();
     // Tooltips are keyed by term id only, and term ids are server-global --
     // an account switch must not leave the previous account's card in memory
     // (it would be served before the disk/network layers even get a chance).
@@ -440,18 +504,26 @@ class ReaderNotifier extends Notifier<ReaderState> {
           // from cache (explicit page requests). For pageNum == null, the
           // initial load already fetched fresh network data.
           if (useCache && effectivePageNum != null) {
-            _enqueuePrefetch(
-              () => _backgroundRefreshStatuses(
+            if (resumeFromLocal) {
+              // A local resume deliberately hands the server the choice of
+              // page -- that is what lets it correct us when the book moved
+              // on somewhere else.  It runs right away and still spins: the
+              // answer can move the reader somewhere else.
+              _enqueuePrefetch(
+                () => _backgroundRefreshStatuses(bookId, null, requestKey, gen),
+              );
+            } else {
+              // A page turn: reconcile the page already on screen -- but only
+              // once the reader has settled on it, and without touching the
+              // global spinner.  Doing it eagerly on every turn is what made
+              // the app look like it was loading every single page.
+              _scheduleStatusRefresh(
                 bookId,
-                // A local resume deliberately hands the server the choice
-                // of page -- that is what lets it correct us when the book
-                // moved on somewhere else.  Anything else keeps asking for
-                // the page we are already showing.
-                resumeFromLocal ? null : effectivePageNum,
+                effectivePageNum,
                 requestKey,
                 gen,
-              ),
-            );
+              );
+            }
           }
           _enqueuePrefetch(() => preloadTooltipsForCurrentPage());
 
@@ -507,9 +579,13 @@ class ReaderNotifier extends Notifier<ReaderState> {
     int bookId,
     int? pageNum,
     String requestKey,
-    int gen,
-  ) async {
-    state = state.copyWith(isBackgroundRefreshing: true);
+    int gen, {
+    bool silent = false,
+  }) async {
+    // 静默模式：翻页后的后台校正不点亮顶栏的转圈（见
+    // [_scheduleStatusRefresh]）。真正的加载（打开书、首屏取页、翻到没有
+    // 缓存的页）仍然是非静默的，该转的地方照转。
+    if (!silent) state = state.copyWith(isBackgroundRefreshing: true);
 
     const maxRetries = 3;
     int attempt = 0;
@@ -599,12 +675,17 @@ class ReaderNotifier extends Notifier<ReaderState> {
         details: 'failedAfter=$maxRetries attempts',
       );
     } else {
-      // Different page - use fresh data directly
+      // Different page - use fresh data directly.  This is the page-turn
+      // that missed the cache (the old page is still on screen, the new one
+      // just came off the network).  It must re-arm the preload chain too:
+      // without this, one cache miss meant every following turn missed as
+      // well -- nothing ever warmed the next page again.
       state = state.copyWith(
         isBackgroundRefreshing: false,
         isLoading: false,
         pageData: overlaid,
       );
+      _triggerNextPagePreload(overlaid);
     }
     return true;
   }
@@ -736,25 +817,30 @@ class ReaderNotifier extends Notifier<ReaderState> {
   /// page's image into the disk cache.
   void _triggerNextPagePreload(PageData pageData) {
     _startFullBookPreload(pageData);
-    // EPUB chapters are separate books, so the page cache and the next-page
-    // preload never see the chapter boundary.  Warm both neighbours here,
-    // while the reader is still on this one.
-    _enqueuePrefetch(() => _prefetchNextChapter(pageData));
-    _enqueuePrefetch(() => _prefetchPrevChapter(pageData));
+
+    // 正文预取排进**自己的**队列，而且下一页排第一：它是用户下一次点击
+    // 唯一要用的东西，晚一拍就等于没预取。
+    if (pageData.currentPage < pageData.pageCount) {
+      _enqueuePagePrefetch(() async {
+        await preloadNextPage();
+        // Fire and forget: a page image is multi-MB, and holding the serial
+        // prefetch queue (status refresh, tooltips) behind its download
+        // would trade one latency for another.
+        unawaited(_preloadNearbyMangaImages(pageData));
+      });
+    }
 
     // 上一页也要热。整本 ±10 页的预载只在 WiFi 下跑（见
     // [_runFullBookPreload]），而单页预取原先只看 +1 —— 于是在移动数据下
     // 往回翻永远是冷请求，连一分钟前刚读过的页也要从网络重取一遍。
-    _enqueuePrefetch(() => preloadPreviousPage());
-    if (pageData.currentPage >= pageData.pageCount) return;
+    _enqueuePagePrefetch(() => preloadPreviousPage());
 
-    _enqueuePrefetch(() async {
-      await preloadNextPage();
-      // Fire and forget: a page image is multi-MB, and holding the serial
-      // prefetch queue (status refresh, tooltips) behind its download
-      // would trade one latency for another.
-      unawaited(_preloadNearbyMangaImages(pageData));
-    });
+    // EPUB chapters are separate books, so the page cache and the next-page
+    // preload never see the chapter boundary.  Warm both neighbours here,
+    // while the reader is still on this one.
+    _enqueuePagePrefetch(() => _prefetchNextChapter(pageData));
+    _enqueuePagePrefetch(() => _prefetchPrevChapter(pageData));
+
     _enqueuePrefetch(() => preloadTooltipsForNextPage());
   }
 
