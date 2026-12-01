@@ -19,6 +19,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:song_mobile/shared/theme/theme_definitions.dart';
+import 'package:song_mobile/shared/theme/theme_extensions.dart';
 import 'package:song_mobile/shared/theme/theme_presets.dart';
 
 // ---------------------------------------------------------------------------
@@ -79,6 +80,7 @@ double deltaE76(Color a, Color b) {
 class _Palette {
   _Palette({
     required this.name,
+    required this.scheme,
     required this.swatches,
     required this.background,
     required this.onSwatch,
@@ -88,6 +90,7 @@ class _Palette {
   });
 
   final String name;
+  final AppThemeColorScheme scheme;
   final Map<String, Color> swatches;
   final Color background;
   final Color onSwatch;
@@ -111,6 +114,7 @@ _Palette _fromPreset(
   final s = preset.status;
   return _Palette(
     name: name,
+    scheme: preset,
     minDeltaE: minDeltaE,
     swatches: <String, Color>{
       '0 Unknown': s.status0,
@@ -214,12 +218,11 @@ void main() {
       });
 
       test('播放行底色可分辨、其上文字可读', () {
-        // 与 theme_extensions.playingLineHighlight 保持同一个配方：
-        // audio.bookmark 以 28% 压到页面底色上。
-        final highlight = Color.alphaBlend(
-          p.playingMark.withValues(alpha: 0.28),
-          p.background,
-        );
+        // 直接校验真实实现（theme_extensions.resolvePlayingLineHighlight）。
+        // 这里不再复刻配方：单色主题的 audio.bookmark 是给黑卡刻度用的浅灰，
+        // 压到白纸上几乎看不见，实现里会改用页面文字色做底纹 —— 复刻配方的
+        // 测试只能测出"配方算得对不对"，测不出"页面到底好不好看"。
+        final highlight = resolvePlayingLineHighlight(p.scheme);
         final dE = deltaE76(highlight, p.background);
         // ignore: avoid_print
         print(

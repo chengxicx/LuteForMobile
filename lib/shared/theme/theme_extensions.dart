@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'theme_definitions.dart';
 import 'theme_presets.dart';
@@ -44,10 +46,7 @@ extension BuildContextExtension on BuildContext {
   /// themes, grey on the monochrome one.  At 28% the block sits ~27 ΔE from
   /// the light page background, ~33 from the dark one and ~20 from the
   /// monochrome one -- see test/palette_contrast_test.dart.
-  Color get playingLineHighlight => Color.alphaBlend(
-    audioBookmark.withValues(alpha: 0.28),
-    appColorScheme.background.background,
-  );
+  Color get playingLineHighlight => resolvePlayingLineHighlight(appColorScheme);
 
   /// Text colour for words on the playing line.
   ///
@@ -142,6 +141,65 @@ extension BuildContextExtension on BuildContext {
     final color = getStatusColor(status);
     return color.a == 0 ? color.withValues(alpha: 1.0) : color;
   }
+}
+
+/// [BuildContextExtension.playingLineHighlight] 的纯函数版本。
+///
+/// 单独拆出来是为了让配色守护测试（test/palette_contrast_test.dart）直接对
+/// 「主题 → 底纹色」这一步断言，不必造一个 BuildContext。
+///
+/// 为什么不是简单的「bookmark 28% 压页面底色」：单色主题的 `audio.bookmark`
+/// 是给**黑卡上的书签刻度**用的浅灰（黑白预设 #999999），它压到白纸底色上
+/// 只剩 #E2E2E2 —— CIE76 ΔE 仅 10，朗读行几乎糊进背景（2026-12-01 全量测试
+/// 抓到的回归）。这种时候改用页面文字色当底纹：#000 28% 压 #FFFFFF 得
+/// #B8B8B8，ΔE 20.6，而文字色与页面底色本来就是最可读的一对。
+Color resolvePlayingLineHighlight(AppThemeColorScheme colors) {
+  final background = colors.background.background;
+  final tinted = Color.alphaBlend(
+    colors.audio.bookmark.withValues(alpha: 0.28),
+    background,
+  );
+  if (_deltaE76(tinted, background) >= _minPlayingLineDeltaE) return tinted;
+  return Color.alphaBlend(
+    colors.text.primary.withValues(alpha: 0.28),
+    background,
+  );
+}
+
+/// 朗读行底纹与页面底色至少拉开的 CIE76 ΔE。
+/// 与 test/palette_contrast_test.dart 的阈值同源，改这里要同步改那边。
+const double _minPlayingLineDeltaE = 20;
+
+double _srgbToLinear(double v) =>
+    v <= 0.04045 ? v / 12.92 : math.pow((v + 0.055) / 1.055, 2.4).toDouble();
+
+/// sRGB -> CIELAB（D65 白点），只用于上面的 ΔE 判断。
+List<double> _toLab(Color c) {
+  final r = _srgbToLinear(c.r);
+  final g = _srgbToLinear(c.g);
+  final b = _srgbToLinear(c.b);
+
+  final x = (0.4124564 * r + 0.3575761 * g + 0.1804375 * b) / 0.95047;
+  final y = 0.2126729 * r + 0.7151522 * g + 0.0721750 * b;
+  final z = (0.0193339 * r + 0.1191920 * g + 0.9503041 * b) / 1.08883;
+
+  double f(double t) =>
+      t > 0.008856 ? math.pow(t, 1 / 3).toDouble() : 7.787 * t + 16 / 116;
+
+  final fx = f(x);
+  final fy = f(y);
+  final fz = f(z);
+
+  return [116 * fy - 16, 500 * (fx - fy), 200 * (fy - fz)];
+}
+
+double _deltaE76(Color a, Color b) {
+  final la = _toLab(a);
+  final lb = _toLab(b);
+  final dl = la[0] - lb[0];
+  final da = la[1] - lb[1];
+  final db = la[2] - lb[2];
+  return math.sqrt(dl * dl + da * da + db * db);
 }
 
 extension AppTextThemeExtension on TextTheme {
