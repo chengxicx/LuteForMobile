@@ -59,6 +59,7 @@ import '../utils/term_selection.dart';
 import '../widgets/term_tooltip.dart';
 import 'text_display.dart';
 import 'page_nav.dart';
+import 'page_navigation_card.dart';
 import 'term_form.dart';
 import 'sentence_translation.dart';
 import 'book_completion_celebration_dialog.dart';
@@ -290,6 +291,12 @@ class ReaderScreenState extends ConsumerState<ReaderScreen>
   /// instead of stacking another load behind the first (on a slow link the
   /// two would answer in either order).
   bool _isTurning = false;
+
+  /// 跳页对话框已打开。
+  ///
+  /// 页码改成单击触发之后，连点两下就会弹两层（GestureDetector 没有双击
+  /// 识别器，两次 tap 各自独立）。这里挡掉第二下。
+  bool _pageNavigationOpen = false;
 
   /// 正文槽位的 key —— 由**已经在屏上的** [PageData] 派生，不是由"正要去的
   /// 页码"派生。
@@ -3945,59 +3952,28 @@ class ReaderScreenState extends ConsumerState<ReaderScreen>
     }
   }
 
-  void _showPageNavigationSlider() {
+  Future<void> _showPageNavigationSlider() async {
+    if (_pageNavigationOpen) return;
     final pageData = ref.read(readerProvider).pageData;
     if (pageData == null) return;
 
-    double tempPage = pageData!.currentPage.toDouble();
-
-    showDialog(
-      context: context,
-      builder: (BuildContext dialogContext) {
-        return AlertDialog(
-          title: const Text('Go to Page'),
-          content: StatefulBuilder(
-            builder: (context, setDialogState) {
-              return Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    'Page ${tempPage.toInt()} of ${pageData.pageCount}',
-                    style: Theme.of(context).textTheme.titleLarge,
-                  ),
-                  const SizedBox(height: 24),
-                  Slider(
-                    value: tempPage,
-                    min: 1,
-                    max: pageData.pageCount.toDouble(),
-                    divisions: pageData.pageCount - 1,
-                    label: tempPage.toInt().toString(),
-                    onChanged: (value) {
-                      setDialogState(() {
-                        tempPage = value;
-                      });
-                    },
-                  ),
-                ],
-              );
-            },
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(dialogContext).pop(),
-              child: const Text('Cancel'),
-            ),
-            ElevatedButton(
-              onPressed: () {
-                Navigator.of(dialogContext).pop();
-                _loadPageWithoutMarkingRead(tempPage.toInt());
-              },
-              child: const Text('Go'),
-            ),
-          ],
-        );
-      },
-    );
+    _pageNavigationOpen = true;
+    try {
+      // 卡片自己管拖动中的页码，确定时才把目标页交回来 —— 拖动过程中
+      // 不触发翻页（原 AlertDialog 的 StatefulBuilder 也是这个语义）。
+      final target = await showDialog<int>(
+        context: context,
+        builder: (_) => PageNavigationCard(
+          currentPage: pageData.currentPage,
+          pageCount: pageData.pageCount,
+        ),
+      );
+      if (target != null && mounted) {
+        _loadPageWithoutMarkingRead(target);
+      }
+    } finally {
+      _pageNavigationOpen = false;
+    }
   }
 }
 

@@ -83,4 +83,55 @@ void main() {
     // 两位页码 -> 四位页码，左边的箭头更靠左（导航整体更宽）。
     expect(wide.left, lessThan(narrow.left));
   });
+
+  testWidgets('单击页码就打开跳页滑块（不必双击）', (tester) async {
+    var opened = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          appBar: AppBar(
+            actions: [
+              PageNav(
+                pageData: page(current: 5, count: 10),
+                totalPages: 10,
+                showNumbers: true,
+                onGoToPage: (_) {},
+                onOpenSlider: () => opened++,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('5/10'));
+    await tester.pump();
+
+    expect(opened, 1);
+  });
+
+  testWidgets('页面数据未到时数字区不响应', (tester) async {
+    var opened = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          appBar: AppBar(
+            actions: [
+              PageNav(
+                pageData: null,
+                totalPages: 10,
+                showNumbers: true,
+                onGoToPage: (_) {},
+                onOpenSlider: () => opened++,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    // 占位状态下页码文字为空，没有可点的区域。
+    expect(find.textContaining('/'), findsNothing);
+    expect(opened, 0);
+  });
 }

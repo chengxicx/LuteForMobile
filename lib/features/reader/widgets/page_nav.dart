@@ -70,7 +70,9 @@ class PageNav extends StatelessWidget {
           ),
           if (showNumbers)
             GestureDetector(
-              onDoubleTap: page != null ? onOpenSlider : null,
+              // 单击就开跳页滑块。原先只有双击/长按 —— 手指落上去没反应，
+              // 没人会去猜第二下。
+              onTap: page != null ? onOpenSlider : null,
               onLongPress: page != null ? onOpenSlider : null,
               child: SizedBox(
                 width: indicatorWidth,
