@@ -1,16 +1,23 @@
 // Diagnostic test for the page-level read-aloud player's behaviour around a
-// sentence the server cannot synthesize (the `」` fragment, which edge-tts
-// refuses to voice).
+// sentence the server cannot synthesize (the `」` / `”` fragment, which
+// edge-tts refuses to voice).
 //
 // Contract, as of EdgeTTSService's current design:
-//   * EdgeTTSService.speak() RETHROWS TTSUnpronounceableFragmentException
-//     rather than faking a PlayerState.completed, because a synthetic event can
-//     be dropped when the caller re-subscribes between emit and delivery.
+//   * A fragment with **no phonemes** -- a closing quote that the server cut
+//     into a sentence of its own (`”`, `」`, `……`) -- is completed locally:
+//     no request is sent, and the prefetch looks past it to the next sentence
+//     that can actually be voiced.  Sending it costs two round trips (the
+//     request plus the one retry below), which the reader sees as the player
+//     spinner turning for a second or two at every closing quote.
+//   * EdgeTTSService.speak() RETHROWS TTSUnpronounceableFragmentException for
+//     text that *looks* speakable, rather than faking a PlayerState.completed,
+//     because a synthetic event can be dropped when the caller re-subscribes
+//     between emit and delivery.
 //   * TTSPlayerNotifier._speakCurrent() catches it and treats it as a
 //     completion, so the page keeps reading.
 //   * Anything else stays a real error: the player must stop and say so, not
 //     silently run through the rest of the page.
-//   * A *run* of fragments (3 in a row) is not a fragment.  The server answers
+//   * A *run* of refusals (3 in a row) is not a fragment.  The server answers
 //     422 for every kind of synthesis failure, so a whole page that cannot be
 //     voiced looks exactly like a fragment -- it must stop the player with an
 //     error rather than marching silently through the page.
@@ -82,9 +89,13 @@ class FakeEdgeTTSService implements TTSService {
   final Set<String> refuseFirstAttemptOnly = {};
   final Map<String, int> _attempts = {};
 
+  /// 一律拒答的句子：模拟「这本书的语言不对，服务端整页都念不出来」。
+  final Set<String> refuseAlways = {};
+
   /// Whether this sentence is refused on this attempt.
   bool _refuses(String text) {
     if (text == fragment) return true;
+    if (refuseAlways.contains(text)) return true;
     if (refuseFirstAttemptOnly.contains(text)) {
       final attempt = (_attempts[text] ?? 0) + 1;
       _attempts[text] = attempt;
@@ -231,8 +242,10 @@ void main() {
     final state = container.read(ttsPlayerProvider);
     expect(
       fake.spoken.contains(fake.fragment),
-      isTrue,
-      reason: 'the fragment at index 6 should have been attempted',
+      isFalse,
+      reason:
+          'a fragment with no phonemes must be completed locally: sending it '
+          'buys a 422 and a retry (two round trips) for no audio at all',
     );
     expect(
       transitions,
@@ -253,6 +266,36 @@ void main() {
           'the player must not end up parked on the fragment; -1 means the '
           'page was read to the end and reset for the next play (see '
           'tts_player_page_lifecycle_test)',
+    );
+  });
+
+  test('碎片之后的句子已经预取好，跳过它不会卡出一个请求', () async {
+    // 预取只往前看一句的话，紧跟着碎片的那一句永远落在「跳过之后」——
+    // 于是每次读到收尾引号都要现取一次音频，用户看到的就是转圈一两秒。
+    // 预取必须越过无声的碎片，落在真正会出声的那一句上。
+    final fake = FakeEdgeTTSService(supportsBytes: true);
+    final container = _containerFor(fake);
+    addTearDown(() {
+      container.dispose();
+      fake.dispose();
+    });
+
+    final notifier = container.read(ttsPlayerProvider.notifier);
+    notifier.loadPage(_page());
+    await notifier.play();
+    await Future<void>.delayed(const Duration(milliseconds: 1200));
+
+    expect(
+      fake.spoken,
+      isNot(contains('」')),
+      reason: '碎片一句都不该发出去（speak 与预取都不发）',
+    );
+    expect(
+      fake.spokenFromBytes,
+      contains('私は部屋の中を見回しました。'),
+      reason:
+          '碎片后面那一句必须来自预取字节 —— 现取就意味着又一次转圈，'
+          'spoken=${fake.spoken}, fromBytes=${fake.spokenFromBytes}',
     );
   });
 
@@ -350,7 +393,11 @@ void main() {
     // 出来」和一句孤立的 `」` 在响应上长得一模一样。以前两种都按「跳过」
     // 处理 —— 于是整页一句句往前跑、一点声音都没有，还不报错。连着一串就
     // 必须改判为服务端整体失败。
+    //
+    // 注意这里的句子本身是**正常**的句子（有字母），所以会真的发出去：纯标点
+    // 碎片在本地就跳过了，走不到这条路上。
     final fake = FakeEdgeTTSService();
+    fake.refuseAlways.addAll(['ああ、そうですか。', 'いいえ、ちがいます。', 'もう一度お願いします。']);
     final container = _containerFor(fake);
     addTearDown(() {
       container.dispose();
@@ -358,9 +405,9 @@ void main() {
     });
 
     final sentences = <TTSPlayerSentence>[
-      const TTSPlayerSentence(sentenceId: 0, text: '」'),
-      const TTSPlayerSentence(sentenceId: 1, text: '」'),
-      const TTSPlayerSentence(sentenceId: 2, text: '」'),
+      const TTSPlayerSentence(sentenceId: 0, text: 'ああ、そうですか。'),
+      const TTSPlayerSentence(sentenceId: 1, text: 'いいえ、ちがいます。'),
+      const TTSPlayerSentence(sentenceId: 2, text: 'もう一度お願いします。'),
       const TTSPlayerSentence(sentenceId: 3, text: 'ここは読まれてはいけません。'),
     ];
 

@@ -794,7 +794,14 @@ class TTSPlayerNotifier extends Notifier<TTSPlayerState> {
     // 走「不可发音碎片」那条路：当作正常播完，推进下一句。网页播放器也是先
     // 判空再 advance（`tts-player.js`: `if (!cleanText) { ttsAdvance(); return; }`）。
     // 推进是 `unawaited(_speakCurrent())`，所以连着一串空句也不会递归爆栈。
-    if (snippet.text.isEmpty) {
+    //
+    // 只有标点、没有字母/数字的句子（服务端把独占一行的收尾引号切成的一句
+    // `”`、`」`、`……`）同理，但理由不同：它们**没有音素**，任何引擎都念不
+    // 出来 —— edge-tts 回 422，播放器再重试一次（第二次往返），然后才跳过；
+    // 本地引擎则一声不出。用户看到的就是「每读到一个引号就转圈一两秒」。
+    // 本地直接当作播完，一次请求都不发（nginx 2026-12-04 的
+    // `GET /tts/zh-CN/%E2%80%9D 422`，每处两条）。
+    if (!hasSpeakableText(snippet.text)) {
       _advanceOnComplete = true;
       _onServiceCompleted();
       return;
@@ -1054,7 +1061,16 @@ class TTSPlayerNotifier extends Notifier<TTSPlayerState> {
   /// waiting later. Nothing about the failure belongs to the sentence being
   /// read *now*, which is what the user is listening to.
   Future<void> _prefetchNext() async {
-    final index = state.currentIndex + 1;
+    // 往前找第一句**能发音**的句子。紧跟着的可能是独占一行的收尾引号
+    // （`”` / `」`），它会被 [_speakCurrent] 在本地直接跳过、不发请求；
+    // 若只预取紧邻的这一句，跳过之后紧接着的那句就得现取 —— 用户于是每次
+    // 读到引号都要等一个完整请求（这正是"转圈一两秒"的来源）。跳过无声的
+    // 碎片，把预取落在真正会出声的那一句上。
+    var index = state.currentIndex + 1;
+    while (index < state.snippets.length &&
+        !hasSpeakableText(state.snippets[index].text)) {
+      index++;
+    }
     if (index < 1 || index >= state.snippets.length) return;
     if (_prefetched.containsKey(index) || _prefetchingIndex == index) return;
 
@@ -1144,6 +1160,13 @@ class TTSPlayerNotifier extends Notifier<TTSPlayerState> {
   /// starts: the service never voiced it, so looping it would spin with no
   /// audio and never move on.
   bool _shouldReplayCurrentForLoop() {
+    // 没有可读内容的句子（独占一行的收尾引号、纯标点）不参与循环：重播它
+    // 既没有声音，又是**同步**地「瞬间完成 → 重播」—— 服务端那条路至少
+    // 有一次网络等待会把递归拆开，本地跳过没有，循环开在这样一句上就是
+    // 原地栈溢出。
+    final snippet = state.currentSnippet;
+    if (snippet == null || !hasSpeakableText(snippet.text)) return false;
+
     final started = _speakStartedAt;
     if (started == null) return true;
 
@@ -1219,7 +1242,12 @@ class TTSPlayerNotifier extends Notifier<TTSPlayerState> {
         // 下一句已经预取好了就不亮 loading —— 音频在本机，切句是无缝的。
         // 这里原来无条件设 loading，于是预取命中的句子也会先转一下圈；
         // 真正需要等的时候由 [_speakCurrent] 自己把 loading 亮出来。
-        status: _prefetched.containsKey(nextIndex)
+        //
+        // 下一句没有可读内容（独占一行的收尾引号）同样不亮：它会在
+        // [_speakCurrent] 里被本地跳过，不会有任何等待。
+        status:
+            _prefetched.containsKey(nextIndex) ||
+                !hasSpeakableText(state.snippets[nextIndex].text)
             ? state.status
             : TTSPlayerStatus.loading,
       );

@@ -118,4 +118,51 @@ void main() {
       }
     });
   });
+
+  group('hasSpeakableText', () {
+    // 服务端把独占一行的收尾引号切成单独一句，它没有音素：edge-tts 回 422，
+    // 播放器重试一次再跳过，本地引擎一声不出。这种句子必须**在本地**完成，
+    // 一个请求都不发 —— 否则每读到一个引号就转圈一两秒。
+    test('a closing quote on its own line is not speakable', () {
+      for (final text in <String>[
+        '”',
+        '“',
+        '」',
+        '』',
+        '……',
+        '——',
+        '！？',
+        '♪',
+        '  ”  ',
+        '',
+        '\u200B',
+      ]) {
+        expect(
+          hasSpeakableText(text),
+          isFalse,
+          reason: '${jsonEncode(text)} 没有音素，不该发去合成',
+        );
+      }
+    });
+
+    test('anything with a letter or a digit is speakable', () {
+      // 【一】是标题、3 是数字、C# 是单词：都有可读内容，不能跟着一起跳。
+      for (final text in <String>[
+        '「私の趣味を見せましょう。',
+        '【一】',
+        '3',
+        'C#入門',
+        'あ',
+        '한',
+        'Привет',
+        'مرحبا',
+      ]) {
+        expect(
+          hasSpeakableText(text),
+          isTrue,
+          reason: '${jsonEncode(text)} 有字母/数字，必须照常朗读',
+        );
+      }
+    });
+  });
 }

@@ -53,6 +53,29 @@ String normalizeTtsText(String text) => text
     .replaceAll(RegExp(r'\s+'), ' ')
     .trim();
 
+/// Whether [text] holds anything an engine can actually pronounce.
+///
+/// The server cuts a page into sentences, and a closing quote that sits on its
+/// own line comes through as a sentence of its own: `”`, `」`, `……`.  Those
+/// fragments have no phonemes, so every engine refuses them -- edge-tts answers
+/// **422**, the read-aloud player retries once (a second round trip) and only
+/// then moves on, while the on-device engine simply says nothing.  The reader
+/// sees that as "it spins for a second or two every time the text closes a
+/// quote" (nginx, 2026-12-04: `GET /tts/zh-CN/%E2%80%9D 422` twice per
+/// occurrence, ~0.45 s each).
+///
+/// Such a fragment is therefore completed **locally** instead of being sent --
+/// see `TTSPlayerNotifier._speakCurrent` -- and skipped when prefetching, so
+/// the sentence *after* it is already in memory when the playhead reaches it.
+///
+/// A letter or a digit anywhere makes the text worth sending: `【一】` is a
+/// heading, `3` is a number to read out, `C#` is a word.  Only text made
+/// entirely of punctuation, symbols and whitespace is silent by nature.
+bool hasSpeakableText(String text) => _speakableRe.hasMatch(text);
+
+/// Any Unicode letter or digit.  Property escapes need `unicode: true`.
+final RegExp _speakableRe = RegExp(r'[\p{L}\p{N}]', unicode: true);
+
 class TTSVoice {
   final String name;
   final String locale;
