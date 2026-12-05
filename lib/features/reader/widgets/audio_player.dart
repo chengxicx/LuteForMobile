@@ -76,8 +76,17 @@ class _AudioPlayerWidgetState extends ConsumerState<AudioPlayerWidget> {
     final segmentSignature = (widget.segmentBoundaries ?? const [])
         .map((boundary) => boundary.toStringAsFixed(3))
         .join(',');
-    final currentPosSeconds =
-        widget.audioCurrentPos?.inMilliseconds.toString() ?? 'null';
+    final notifier = ref.read(audioPlayerProvider.notifier);
+    // 底栏切页回来时，页面里的 audioCurrentPos 可能还是离开前的旧快照
+    // （整页有 TTL 缓存）。导航恢复态下让 notifier 用内存里那份稳定位置
+    // 算签名，旧快照就不会触发一次错误 reload、把循环锚点拽回开头。
+    final effectivePos = notifier.effectiveAudioCurrentPos(
+      audioUrl: widget.audioUrl,
+      bookId: widget.bookId,
+      page: widget.page,
+      pagePosition: widget.audioCurrentPos,
+    );
+    final currentPosSeconds = effectivePos?.inMilliseconds.toString() ?? 'null';
     final loadSignature =
         '${widget.audioUrl}|${widget.bookId}|${widget.page}|$currentPosSeconds|'
         '$bookmarkSignature|$segmentSignature';
@@ -86,7 +95,6 @@ class _AudioPlayerWidgetState extends ConsumerState<AudioPlayerWidget> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (_lastLoadSignature != loadSignature && !audioPlayerState.isLoading) {
         _lastLoadSignature = loadSignature;
-        final notifier = ref.read(audioPlayerProvider.notifier);
         // 播放条因 MP3⇄TTS 模式切换重新挂载时音源还在,签名没变就不重载,
         // 保住切换前的播放位置。
         if (notifier.lastLoadSignature != loadSignature) {

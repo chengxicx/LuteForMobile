@@ -8,6 +8,7 @@ import 'package:song_mobile/features/reader/widgets/reader_screen.dart';
 import 'package:song_mobile/features/reader/widgets/reader_drawer_settings.dart';
 import 'package:song_mobile/features/reader/widgets/sentence_reader_screen.dart';
 import 'package:song_mobile/features/reader/providers/audio_player_provider.dart';
+import 'package:song_mobile/features/reader/providers/reader_provider.dart';
 import 'package:song_mobile/features/reader/providers/sentence_tts_provider.dart';
 import 'package:song_mobile/features/reader/providers/current_book_provider.dart';
 
@@ -412,12 +413,39 @@ class _MainNavigationState extends ConsumerState<MainNavigation> {
 
     // 从阅读或复习页离开时停掉音频。MP3 有声书在 audioPlayerProvider 的
     // 播放器上,发音 TTS 在 sentenceTTSProvider 自己的播放器上,两处都要停。
+    //
+    // 底栏切页不是"卸载音源"：用户还会回到同一本书同一页，单句循环的
+    // 锚点必须留在刚才那一句上。所以 Reader 离开走 suspendForNavigation
+    // （存位置、停播、保留音源/签名），只有真正离开音频页（review 等）
+    // 才走 reset()。
     final leavingAudioScreen =
         (_currentRoute == 'reader' || _currentRoute == 'review') &&
         route != _currentRoute;
     if (leavingAudioScreen) {
-      ref.read(audioPlayerProvider.notifier).reset();
+      final player = ref.read(audioPlayerProvider.notifier);
+      if (_currentRoute == 'reader') {
+        player.suspendForNavigation();
+      } else {
+        player.reset();
+      }
       unawaited(ref.read(sentenceTTSProvider.notifier).stop());
+    }
+
+    // 回 Reader 时，要在 reloadPage() 把页面快照推给播放条**之前**把真实
+    // 位置写回播放器。目标书以 settings 为准：从 Books 打开新书时
+    // readerProvider 里还是上一本书的旧页，不能拿它去匹配快照。
+    if (route == 'reader') {
+      final pageData = ref.read(readerProvider).pageData;
+      final settings = ref.read(settingsProvider);
+      final targetBookId = settings.currentBookId ?? pageData?.bookId;
+      final targetPage =
+          pageData != null && pageData.bookId == targetBookId
+              ? pageData.currentPage
+              : settings.currentBookPage;
+      ref.read(audioPlayerProvider.notifier).restoreAfterNavigation(
+        bookId: targetBookId,
+        page: targetPage,
+      );
     }
 
     setState(() {

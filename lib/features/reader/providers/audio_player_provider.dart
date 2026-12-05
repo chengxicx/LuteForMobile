@@ -12,6 +12,7 @@ import '../../../core/services/playback_foreground_service.dart';
 import '../../../shared/providers/server_status_provider.dart';
 import 'reader_provider.dart';
 import '../models/loop_mode.dart';
+import '../utils/navigation_position.dart';
 import '../utils/pending_seek.dart';
 import '../utils/player_save_policy.dart';
 import '../../../features/settings/providers/settings_provider.dart';
@@ -154,6 +155,26 @@ class AudioPlayerNotifier extends Notifier<AudioPlayerState> {
   ///
   /// 2026-09-27 Leaf 5C 实测：切后台前 30.3%，回来 1.0%（= 0）。
   Duration? _positionBeforeSuspend;
+
+  /// 底栏切页离开阅读页前的位置快照。
+  ///
+  /// 与 [_positionBeforeSuspend] 分开：切后台靠 `resumed` 复位，底栏切页要
+  /// 在回到 Reader 的 `reloadPage()` **之前**把真实位置写回 state，否则
+  /// 页面快照里那个过时的 `audioCurrentPos` 会经 [loadAudio] 把循环锚点
+  /// 重置到文章开头。书/页/音源一并记下来，是为了处理"离开期间换了书"：
+  /// 那种情况不能拿旧书的位置去 seek。
+  ({Duration position, int bookId, int page, String? audioUrl})?
+  _navigationSnapshot;
+
+  /// 从导航回来后，同一份音源的装载以这份位置为准。
+  ///
+  /// 由 [restoreAfterNavigation] 种下，用户显式 [seek] 时同步更新。
+  /// **不跟着播放中的位置事件走** —— 那每 200ms 变一次，播放条拿它算
+  /// 装载签名就会反复 reload。
+  Duration? _navigationResumePosition;
+
+  /// 导航恢复态标记。真正的换书/换页由 [_reset] 清掉。
+  bool _preferLivePositionAfterNavigation = false;
 
   /// 下次 [play] 需要先重新装载并 seek，而不是直接 `resume()`。
   ///
@@ -519,6 +540,45 @@ class AudioPlayerNotifier extends Notifier<AudioPlayerState> {
     state = state.copyWith(loopMode: LoopMode.off, autoPauseMode: true);
   }
 
+  /// 同一份音源的装载位置，由 [navigationResumePosition] 决定。
+  ///
+  /// "同一份"必须在 `_reset()` **之前**判定 —— 它会清掉 `_lastAudioUrl`。
+  /// 底栏切页回来时 `reloadPage()` 带来的 `audioCurrentPos` 可能还是离开前
+  /// 的旧快照，此时用导航前/用户显式 seek 过的真实位置顶掉它，单句循环的
+  /// 锚点才不会被拽回文章开头（见 navigation_position.dart）。
+  Duration? _loadPosition({
+    required String audioUrl,
+    required int bookId,
+    required int page,
+    Duration? pagePosition,
+  }) {
+    return navigationResumePosition(
+      sameSource: _bookId == bookId && _page == page && _lastAudioUrl == audioUrl,
+      preferLivePosition: _preferLivePositionAfterNavigation,
+      livePosition: _navigationResumePosition,
+      pagePosition: pagePosition,
+    );
+  }
+
+  /// 播放条算装载签名时采用的 `audioCurrentPos`。
+  ///
+  /// 导航恢复态、同书同页同音源时返回内存里那份稳定位置（不是随播放中
+  /// 每 200ms 变化的 `state.position`），这样 MP3⇄TTS 重新挂载播放条也
+  /// 不会拿页面快照里的旧值触发一次错误的 reload。
+  Duration? effectiveAudioCurrentPos({
+    required String audioUrl,
+    required int bookId,
+    required int page,
+    Duration? pagePosition,
+  }) {
+    return _loadPosition(
+      audioUrl: audioUrl,
+      bookId: bookId,
+      page: page,
+      pagePosition: pagePosition,
+    );
+  }
+
   Future<void> loadAudio({
     required String audioUrl,
     required int bookId,
@@ -527,7 +587,16 @@ class AudioPlayerNotifier extends Notifier<AudioPlayerState> {
     List<double>? segmentBoundaries,
     Duration? audioCurrentPos,
   }) async {
-    _reset();
+    final sameSource =
+        _bookId == bookId && _page == page && _lastAudioUrl == audioUrl;
+    final loadPosition = navigationResumePosition(
+      sameSource: sameSource,
+      preferLivePosition: _preferLivePositionAfterNavigation,
+      livePosition: _navigationResumePosition,
+      pagePosition: audioCurrentPos,
+    );
+    // 同书同页的重复装载保留导航恢复态；真正的换书/换页由 _reset 清掉。
+    _reset(keepNavigationPosition: sameSource && _preferLivePositionAfterNavigation);
     try {
       state = state.copyWith(isLoading: true, errorMessage: null);
       _bookId = bookId;
@@ -563,7 +632,7 @@ class AudioPlayerNotifier extends Notifier<AudioPlayerState> {
       await _audioPlayer!.stop();
       await _setAudioSource(audioUrl, SessionManager.authHeaders());
 
-      if (audioCurrentPos != null && audioCurrentPos > Duration.zero) {
+      if (loadPosition != null && loadPosition > Duration.zero) {
         // 先把目标位置落进 state，再 seek。
         //
         // `state.position` **只**由 `onPositionChanged` 更新（见
@@ -576,8 +645,8 @@ class AudioPlayerNotifier extends Notifier<AudioPlayerState> {
         //
         // 乐观写入不会掩盖真实进度：一旦播放器真的开始推位置事件，
         // `_handlePositionChanged` 会立刻用真实值覆盖它。
-        state = state.copyWith(position: audioCurrentPos);
-        await _audioPlayer!.seek(audioCurrentPos);
+        state = state.copyWith(position: loadPosition);
+        await _audioPlayer!.seek(loadPosition);
       }
 
       state = state.copyWith(isLoading: false);
@@ -594,7 +663,7 @@ class AudioPlayerNotifier extends Notifier<AudioPlayerState> {
           .join(',');
       lastLoadSignature =
           '$audioUrl|$bookId|$page|'
-          '${audioCurrentPos?.inMilliseconds.toString() ?? 'null'}|'
+          '${loadPosition?.inMilliseconds.toString() ?? 'null'}|'
           '$bookmarkSignature|$segmentSignature';
     } catch (e) {
       state = state.copyWith(isLoading: false, errorMessage: e.toString());
@@ -704,6 +773,12 @@ class AudioPlayerNotifier extends Notifier<AudioPlayerState> {
     // 必须排在写 state 之前。
     _markSeekIssued(position);
     state = state.copyWith(position: position);
+    // 导航恢复态下，用户显式 seek 到的位置就是之后同书同页重复装载的
+    // 基准（`loadAudio` 用它顶掉页面快照）。跟着播放中的事件走会让
+    // 播放条的装载签名每 200ms 变一次，所以只在这里同步。
+    if (_preferLivePositionAfterNavigation) {
+      _navigationResumePosition = position;
+    }
     await _seekPlayer(position);
     // 暂停态的 seek 不保证推位置事件，而下面立刻就要 `_savePosition()`。
     // 不显式写 state 的话，拖到开头会保存旧位置、拖到别处会保存 0。
@@ -864,7 +939,9 @@ class AudioPlayerNotifier extends Notifier<AudioPlayerState> {
     });
   }
 
-  void _reset() {
+  /// [keepNavigationPosition] 只给 [loadAudio] 的同书同页重复装载用：
+  /// 那种情况下音源与导航前的真实位置都还有效，不能在 `_reset()` 里清掉。
+  void _reset({bool keepNavigationPosition = false}) {
     if (_bookId != 0) {
       unawaited(_savePosition());
     }
@@ -873,6 +950,11 @@ class AudioPlayerNotifier extends Notifier<AudioPlayerState> {
     _bookId = 0;
     _page = 0;
     _positionBeforeSuspend = null;
+    if (!keepNavigationPosition) {
+      _navigationSnapshot = null;
+      _navigationResumePosition = null;
+      _preferLivePositionAfterNavigation = false;
+    }
     _needsSeekBeforePlay = false;
     _bookmarksAuthoritative = false;
     _boundaryHandledAt = null;
@@ -893,6 +975,59 @@ class AudioPlayerNotifier extends Notifier<AudioPlayerState> {
 
   void reset() {
     _reset();
+  }
+
+  /// 底栏切页离开阅读页：存档位置、停播，但**保留音源与签名**。
+  ///
+  /// [reset] 是「卸载音源」的语义（换书、关阅读页、模式切换），它会清掉
+  /// `_lastAudioUrl` / `lastLoadSignature`；底栏切到 Grammar / Books 不是
+  /// 卸载 —— 用户还会回到同一本书同一页，所以这里只停播。循环档位、书签、
+  /// 句段边界、本地缓存文件也一并留着。
+  ///
+  /// 位置存在 [_navigationSnapshot] 而不是直接用 [suspendForBackground] 的
+  /// [_positionBeforeSuspend]：后者是给 `resumed` 用的，底栏切页的恢复时机
+  /// 在 `reloadPage()` 之前，两条路径共用一个字段会互相覆盖。
+  void suspendForNavigation() {
+    if (_bookId == 0) return;
+    _navigationSnapshot = (
+      position: state.position,
+      bookId: _bookId,
+      page: _page,
+      audioUrl: _lastAudioUrl,
+    );
+    unawaited(_savePosition());
+    _autoSaveTimer?.cancel();
+    _autoSaveTimer = null;
+    _stopSafely();
+    // 主动停播了，前台通知不该继续挂着。
+    unawaited(PlaybackForegroundService.release(PlaybackForegroundService.mp3));
+  }
+
+  /// 底栏切回阅读页：把导航前的位置写回 state，并让下次 play 先 seek 回去。
+  ///
+  /// 可选的 bookId/page/audioUrl 用来处理"离开期间换了书"：不匹配就丢掉
+  /// 快照，不拿旧书的位置去 seek。返回 true 表示确实恢复了。
+  ///
+  /// 同时置起 [_preferLivePositionAfterNavigation]：之后 `reloadPage()` 带来
+  /// 的页面快照若还是旧值，[loadAudio] 会用这里写回的真实位置装载。
+  bool restoreAfterNavigation({int? bookId, int? page, String? audioUrl}) {
+    final snapshot = _navigationSnapshot;
+    _navigationSnapshot = null;
+    if (snapshot == null) return false;
+    if (bookId != null && bookId != snapshot.bookId) return false;
+    if (page != null && page != snapshot.page) return false;
+    if (audioUrl != null && audioUrl != snapshot.audioUrl) return false;
+    final position = snapshot.position;
+    if (position <= Duration.zero) return false;
+
+    state = state.copyWith(position: position);
+    _navigationResumePosition = position;
+    _preferLivePositionAfterNavigation = true;
+    // stop() 已把播放器内部位置清零，直接 resume() 会从头播；play() 见这个
+    // 标记会走重新装载 + seek 的路径。
+    _needsSeekBeforePlay = true;
+    if (ref.read(settingsProvider).showAudioPlayer) _startAutoSave();
+    return true;
   }
 
   /// 切后台：存位置、停播，但**保留音源地址与进度**。
