@@ -50,6 +50,7 @@ void main() {
   const url = 'https://lute.example.com';
   const picwords = picWordsPlugin;
   const lexitown = lexiTownPlugin;
+  const murmurtown = murmurTownPlugin;
 
   test('plugin present -> available', () async {
     final h = Harness();
@@ -69,10 +70,21 @@ void main() {
 
     await h.notifier.probe(plugin: picwords, serverUrl: url);
     await h.notifier.probe(plugin: lexitown, serverUrl: url);
+    await h.notifier.probe(plugin: murmurtown, serverUrl: url);
 
     verify(() => h.api.probeWebPlugin(picwords.probeAssetPath)).called(1);
     verify(() => h.api.probeWebPlugin(lexitown.probeAssetPath)).called(1);
+    verify(() => h.api.probeWebPlugin(murmurtown.probeAssetPath)).called(1);
     h.dispose();
+  });
+
+  test('every registered plugin is listed once with its own id', () {
+    expect(webPlugins, containsAll([picwords, lexitown, murmurtown]));
+    expect(
+      webPlugins.map((p) => p.id).toSet().length,
+      webPlugins.length,
+      reason: 'probe conclusions are keyed by plugin id',
+    );
   });
 
   test('conclusions are per plugin, not global', () async {
@@ -225,6 +237,41 @@ void main() {
       );
       expect(lexitown.ownsPath(Uri.parse('https://x.com/lexitown/'), '/lute'), isFalse);
       expect(picwords.ownsPath(Uri.parse(u), ''), isFalse);
+    });
+
+    test('Murmur Town page and place sub-paths belong to the plugin', () {
+      final hub = murmurtown.pageUrl('https://lute.example.com');
+      expect(hub, 'https://lute.example.com/murmurtown/');
+      expect(murmurtown.ownsPath(Uri.parse(hub), ''), isTrue);
+      expect(
+        murmurtown.ownsPath(
+          Uri.parse('https://lute.example.com/murmurtown/p/bakery'),
+          '',
+        ),
+        isTrue,
+      );
+      expect(
+        murmurtown.ownsPath(
+          Uri.parse('https://lute.example.com/murmurtown/static/js/main.js'),
+          '',
+        ),
+        isTrue,
+      );
+      expect(
+        murmurtown.ownsPath(
+          Uri.parse('https://lute.example.com/lute/murmurtown/p/square'),
+          '/lute',
+        ),
+        isTrue,
+      );
+      expect(murmurtown.ownsPath(Uri.parse(hub), '/lute'), isFalse);
+      expect(
+        murmurtown.ownsPath(
+          Uri.parse('https://lute.example.com/murmurtownX/'),
+          '',
+        ),
+        isFalse,
+      );
     });
   });
 }

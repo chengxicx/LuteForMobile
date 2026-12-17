@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../lexitown/page/lexitown_page_css.dart';
+import '../../murmurtown/page/murmurtown_page_css.dart';
 import '../../picwords/page/picwords_page_css.dart';
 import 'plugin_page_theme.dart';
 
@@ -107,5 +108,23 @@ const WebPlugin lexiTownPlugin = WebPlugin(
   pageCss: lexiTownPageCss,
 );
 
+/// Review 落地页的「低语镇」（lute-murmurtown）。
+const WebPlugin murmurTownPlugin = WebPlugin(
+  id: 'murmurtown',
+  title: 'Murmur Town',
+  icon: Icons.location_city_outlined,
+  path: '/murmurtown/',
+  probeAssetPath: '/murmurtown/static/js/main.js',
+  availableSubtitle: 'Walk a 3D town and collect its words · 低语镇',
+  loadingMessage: 'Opening the town \u2026',
+  failureTitle: 'Murmur Town could not load',
+  notInstalledMessage: 'The Murmur Town plugin is not installed on this server.',
+  pageCss: murmurTownPageCss,
+);
+
 /// Review 落地页上依次列出的 Web 插件入口（顺序即显示顺序）。
-const List<WebPlugin> webPlugins = [picWordsPlugin, lexiTownPlugin];
+const List<WebPlugin> webPlugins = [
+  picWordsPlugin,
+  lexiTownPlugin,
+  murmurTownPlugin,
+];
