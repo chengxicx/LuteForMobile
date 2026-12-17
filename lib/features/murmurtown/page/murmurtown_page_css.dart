@@ -38,9 +38,13 @@ html, body { overscroll-behavior: none !important; }
   right: max(16px, env(safe-area-inset-right)) !important;
   bottom: max(18px, env(safe-area-inset-bottom)) !important;
 }
+/* 摇杆：参照王者荣耀的位置 —— 圆心落在左下角 (20% 宽, 20% 高)。
+   原来用固定 left/bottom，竖屏还凑合，横屏（792×363 CSS px）就变成
+   贴左边、悬在半腰。translate 让 left/bottom 指圆心而不是左上角。 */
 #mt-stick {
-  left: max(22px, env(safe-area-inset-left)) !important;
-  bottom: max(86px, calc(env(safe-area-inset-bottom) + 68px)) !important;
+  left: max(20%, 58px) !important;
+  bottom: max(20%, 58px) !important;
+  transform: translate(-50%, 50%) !important;
 }
 
 /* 窄屏：顶栏一行放下五个控件。 */
